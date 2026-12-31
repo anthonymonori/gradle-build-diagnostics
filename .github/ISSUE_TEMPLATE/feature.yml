@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to the Gradle plugin or GitHub Action.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Tell us where the current behavior gets in your way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: A small example of the desired output or configuration is welcome. Use fictional data.
+    validations:
+      required: true
