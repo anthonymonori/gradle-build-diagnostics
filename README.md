@@ -117,3 +117,7 @@ The companion action adds the build diagnostics to the same GitHub Actions job t
 
 It reads `.gradle/build-diagnostics` by default and writes a short summary to the job page.
 For the available inputs and annotation behavior, see the [GitHub Action README](github-action/README.md).
+
+## License
+
+Licensed under the [MIT License](LICENSE).
