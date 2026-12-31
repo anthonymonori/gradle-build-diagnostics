@@ -4,6 +4,7 @@ dokka = "2.2.0"
 kotlin = "2.4.0"
 
 [plugins]
+plugin-publish = { id = "com.gradle.plugin-publish", version = "2.2.1" }
 binary-compatibility-validator = { id = "org.jetbrains.kotlinx.binary-compatibility-validator", version.ref = "binaryCompatibilityValidator" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 
