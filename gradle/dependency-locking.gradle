@@ -1,0 +1,41 @@
+dependencyLocking {
+    lockAllConfigurations()
+    if (providers.gradleProperty('verifyLocks').isPresent()) {
+        lockMode = LockMode.STRICT
+    }
+}
+
+def lockedConfigurations = configurations
+tasks.register('verifyDependencyLocks') {
+    group = 'verification'
+    description = 'Checks each dependency graph against the committed locks.'
+    for (def configuration in lockedConfigurations) {
+        if (!configuration.canBeResolved) continue
+
+        // Keep only plain values in the task inputs. Resolving the graph doesn't download JARs.
+        def failures = configuration.incoming.resolutionResult.rootComponent.map { root ->
+            def errors = []
+            def visited = new HashSet()
+            def pending = new ArrayDeque([root])
+            while (!pending.isEmpty()) {
+                def component = pending.removeFirst()
+                if (!visited.add(component.id)) continue
+                component.dependencies.each { dependency ->
+                    if (dependency instanceof UnresolvedDependencyResult) {
+                        errors.add("${dependency.attempted.displayName}: ${dependency.failure.message}".toString())
+                    } else {
+                        pending.add(dependency.selected)
+                    }
+                }
+            }
+            errors
+        }
+        inputs.property(configuration.name, failures)
+    }
+
+    doLast { task ->
+        task.inputs.properties.each { name, errors ->
+            if (errors) throw new GradleException("Cannot resolve ${name}: ${errors.join('\n')}")
+        }
+    }
+}

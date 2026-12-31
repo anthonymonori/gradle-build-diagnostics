@@ -55,7 +55,7 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v6
-      - name: Verify dependency locks are current
+      - name: Verify committed dependency locks
         run: |
-          ./gradlew dependencies --write-locks --no-daemon
-          git diff --exit-code -- gradle.lockfile build-logic/gradle.lockfile build-logic/settings-gradle.lockfile settings-gradle.lockfile
+          git ls-files --error-unmatch gradle.lockfile build-logic/gradle.lockfile settings-gradle.lockfile build-logic/settings-gradle.lockfile
+          ./gradlew verifyDependencyLocks :build-logic:verifyDependencyLocks -PverifyLocks --configuration-cache --no-daemon

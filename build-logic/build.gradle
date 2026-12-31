@@ -3,9 +3,7 @@ plugins {
     id 'java-gradle-plugin'
 }
 
-dependencyLocking {
-    lockAllConfigurations()
-}
+apply from: '../gradle/dependency-locking.gradle'
 
 dependencies {
     implementation libs.dokka.gradle.plugin

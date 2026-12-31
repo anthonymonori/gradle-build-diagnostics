@@ -8,9 +8,7 @@ plugins {
 group = 'me.monori'
 version = providers.gradleProperty('version').orElse('0.1.0-SNAPSHOT').get()
 
-dependencyLocking {
-    lockAllConfigurations()
-}
+apply from: 'gradle/dependency-locking.gradle'
 
 gradlePlugin {
     plugins {
