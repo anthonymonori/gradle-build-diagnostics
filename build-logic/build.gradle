@@ -11,6 +11,10 @@ dependencies {
 
 gradlePlugin {
     plugins {
+        publishingConventions {
+            id = 'me.monori.buildlogic.publishing-conventions'
+            implementationClass = 'me.monori.buildlogic.PublishingConventionPlugin'
+        }
         commonConventions {
             id = 'me.monori.buildlogic.common-conventions'
             implementationClass = 'me.monori.buildlogic.CommonConventionPlugin'

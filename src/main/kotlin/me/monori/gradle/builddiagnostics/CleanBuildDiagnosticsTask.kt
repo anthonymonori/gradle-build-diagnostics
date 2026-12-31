@@ -7,9 +7,11 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.TaskAction
+import org.gradle.work.DisableCachingByDefault
 import java.nio.file.Files
 import java.util.Comparator
 
+@DisableCachingByDefault(because = "Deletes old diagnostics from the current run history and produces no reusable output.")
 internal abstract class CleanBuildDiagnosticsTask : DefaultTask() {
     @get:Internal
     abstract val outputBaseDirectory: DirectoryProperty
