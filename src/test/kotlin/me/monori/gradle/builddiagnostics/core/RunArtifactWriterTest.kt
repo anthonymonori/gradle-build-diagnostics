@@ -15,6 +15,26 @@ import java.nio.file.StandardOpenOption
 
 class RunArtifactWriterTest {
     @Test
+    fun `sensitive locations keep coordinates without exposing the path`() {
+        val normalizer = DiagnosticNormalizer(
+            additionalRedactions = listOf(Regex("^private/")),
+            pathNormalizer = { it?.removePrefix("/project/") }
+        )
+        for (path in listOf("/project/private/File.kt", "/project/token=secret/File.kt")) {
+            val result = normalizer.normalize(
+                DiagnosticDraft(
+                    severity = Severity.ERROR,
+                    origin = Origin.STDERR_PARSER,
+                    message = "Type mismatch",
+                    location = SourceLocation(path, 12, 7)
+                )
+            )
+            assertTrue(result.redacted)
+            assertEquals(SourceLocation(null, 12, 7), result.draft.location)
+        }
+    }
+
+    @Test
     fun `normalizes redacts and fingerprints post-redaction content`() {
         val normalizer = DiagnosticNormalizer(NormalizationLimits(128, 128))
         val one = normalizer.normalize(
