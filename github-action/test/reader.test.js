@@ -115,6 +115,11 @@ test("does not complete a stream with a sequence gap", () => {
 });
 
 test("only annotates exact diagnostics with safe repository-relative locations", () => {
+  for (const path of ["C:\\outside.kt", "\\\\server\\file.kt", "file:///tmp/file.kt"]) {
+    const diagnostic = { ...exactDiagnostic, location: { path, line: 1, column: null } };
+    const report = readJsonl(jsonl(started, diagnostic, finished));
+    assert.deepEqual(annotationCommands(report, "/workspace", 10), []);
+  }
   const unsafe = JSON.stringify(
     record("diagnostic", {
       sequence: 3,
@@ -206,6 +211,9 @@ test("uses only the safe latest pointer under the report runs directory", () => 
     JSON.stringify({ runId: "run", path: "../other" }),
   );
   assert.equal(readLatestRun(directory).state, "invalid_latest");
+  assert.equal(readLatestRun(directory, "run").state, "complete");
+  assert.equal(readLatestRun(directory, "../run").state, "invalid_latest");
+  assert.equal(readLatestRun(directory, "absent").state, "missing_jsonl");
 });
 
 test("accepts every canonical plugin event fixture", () => {
@@ -242,7 +250,7 @@ test("action process writes a summary, outputs, and guarded annotations", () => 
     jsonl(selectedStarted, selectedDiagnostic, selectedFinished),
   );
 
-  const actionProcess = spawnSync(
+  const runAction = (outcome) => spawnSync(
     globalThis.process.execPath,
     ["src/main.js"],
     {
@@ -253,17 +261,25 @@ test("action process writes a summary, outputs, and guarded annotations", () => 
         GITHUB_STEP_SUMMARY: summary,
         GITHUB_OUTPUT: output,
         GITHUB_WORKSPACE: "/workspace",
-        INPUT_REPORT_DIRECTORY: reportDirectory,
+        "INPUT_REPORT-DIRECTORY": reportDirectory,
+        "INPUT_RUN-ID": "run",
+        "INPUT_BUILD-OUTCOME": outcome,
         INPUT_ANNOTATIONS: "true",
       },
     },
   );
 
+  const actionProcess = runAction("success");
   assert.equal(actionProcess.status, 0, actionProcess.stderr);
   assert.match(readFileSync(summary, "utf8"), /Gradle build diagnostics/);
   assert.match(readFileSync(output, "utf8"), /error-count=1/);
+  assert.match(readFileSync(output, "utf8"), /run-id=run/);
+  assert.match(readFileSync(summary, "utf8"), /step and report disagree/);
+  assert.equal(actionProcess.stdout, "");
+  const matching = runAction("failure");
+  assert.equal(matching.status, 0, matching.stderr);
   assert.match(
-    actionProcess.stdout,
+    matching.stdout,
     /::error file=src\/main\/kotlin\/Checkout.kt,line=42,col=17/,
   );
 });

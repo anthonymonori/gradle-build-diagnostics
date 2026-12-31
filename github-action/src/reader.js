@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { resolve, relative, isAbsolute, sep } from "node:path";
 
 const EVENT_TYPES = new Set([
@@ -12,9 +12,10 @@ const EVENT_TYPES = new Set([
 const DIAGNOSTIC_SEVERITIES = new Set(["error", "warning"]);
 const ATTRIBUTIONS = new Set(["exact", "ambiguous", "unknown"]);
 
-/** Reads the latest v1 run without treating captured diagnostics as trusted input. */
-export function readLatestRun(reportDirectory) {
+/** An explicit plugin run ID bypasses the mutable latest.json pointer. */
+export function readLatestRun(reportDirectory, runId) {
   const baseDirectory = resolve(reportDirectory);
+  if (runId) return readRun(baseDirectory, { runId, path: `runs/${runId}` });
   const latestPath = resolve(baseDirectory, "latest.json");
   if (!existsSync(latestPath)) return { state: "missing" };
 
@@ -25,15 +26,27 @@ export function readLatestRun(reportDirectory) {
     return { state: "invalid_latest" };
   }
 
+  return readRun(baseDirectory, latest);
+}
+
+function readRun(baseDirectory, latest) {
   if (!isSafeRunPointer(latest)) return { state: "invalid_latest" };
   const runDirectory = resolve(baseDirectory, latest.path);
-  if (!isWithin(resolve(baseDirectory, "runs"), runDirectory))
+  if (/[\r\n]/.test(runDirectory) || !isWithin(resolve(baseDirectory, "runs"), runDirectory))
     return { state: "invalid_latest" };
 
   const jsonlPath = resolve(runDirectory, "diagnostics.jsonl");
   if (!existsSync(jsonlPath)) return { state: "missing_jsonl", runDirectory };
 
-  return readJsonl(readFileSync(jsonlPath, "utf8"), runDirectory, latest.runId);
+  try {
+    // A symlink must not redirect a pinned run to a different package.
+    const expected = resolve(realpathSync(baseDirectory), latest.path, "diagnostics.jsonl");
+    if (realpathSync(jsonlPath) !== expected) return { state: "invalid_latest" };
+    const contents = readFileSync(jsonlPath, "utf8");
+    return { ...readJsonl(contents, runDirectory, latest.runId), runId: latest.runId };
+  } catch {
+    return { state: "missing_jsonl", runDirectory };
+  }
 }
 
 export function readJsonl(contents, runDirectory = "", expectedRunId) {
@@ -155,7 +168,7 @@ export function renderSummary(result, maxDiagnostics) {
     return "## Gradle build diagnostics\n\nNo diagnostics artifact was found. The plugin may not be applied, or its output directory may differ from this action's `report-directory` input.\n";
   }
   if (result.state === "invalid_latest") {
-    return "## Gradle build diagnostics\n\nThe diagnostics `latest.json` pointer is invalid, so no report was read.\n";
+    return "## Gradle build diagnostics\n\nInvalid run ID or `latest.json` pointer.\n";
   }
   if (result.state === "missing_jsonl") {
     return "## Gradle build diagnostics\n\nThe selected diagnostics run does not contain `diagnostics.jsonl`.\n";
@@ -167,7 +180,7 @@ export function renderSummary(result, maxDiagnostics) {
   const warnings = result.diagnostics.filter(
     (diagnostic) => diagnostic.severity === "warning",
   ).length;
-  const outcome = result.outcome ?? "interrupted";
+  const outcome = result.outcome ?? "unknown";
   const lines = [
     "## Gradle build diagnostics",
     "",
@@ -176,6 +189,7 @@ export function renderSummary(result, maxDiagnostics) {
     `| ${markdown(outcome)} | ${errors} | ${warnings} | ${result.state} |`,
   ];
 
+  if (result.runId) lines.push("", `Run: \`${result.runId}\``);
   if (
     result.malformedLines ||
     result.unsupportedRecords ||
@@ -241,8 +255,7 @@ function isSafeRunPointer(pointer) {
     typeof pointer.path === "string" &&
     typeof pointer.runId === "string" &&
     pointer.path === `runs/${pointer.runId}` &&
-    !pointer.runId.includes("/") &&
-    !pointer.runId.includes("\\")
+    /^[a-zA-Z0-9_-]{1,128}$/.test(pointer.runId)
   );
 }
 
@@ -342,9 +355,10 @@ function annotationCommand(diagnostic, workspaceDirectory) {
   return `::${level} ${properties.join(",")},title=${title}::${escapeWorkflowData(diagnostic.message)}`;
 }
 
-function isSafeRelativePath(path) {
+export function isSafeRelativePath(path) {
   return (
     typeof path === "string" &&
+    !/^(?:[a-z]+:|[\\/])|[\x00-\x1f]/i.test(path) &&
     !isAbsolute(path) &&
     !path.split(/[\\/]/).includes("..")
   );
@@ -358,7 +372,7 @@ function isWithin(parent, child) {
   );
 }
 
-function positiveInteger(value, fallback) {
+export function positiveInteger(value, fallback) {
   const parsed = Number.parseInt(value, 10);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
