@@ -1,6 +1,24 @@
 name: Gradle Build Diagnostics
 description: Adds a build-diagnostics summary and optional source annotations to a GitHub Actions job.
 inputs:
+  run-id:
+    description: Plugin run ID to read instead of latest.json.
+    required: false
+  build-outcome:
+    description: Gradle step outcome to compare with the recorded build result.
+    required: false
+  pr-comment:
+    description: "Comment policy: disabled, on-failure or always."
+    default: disabled
+  comment-id:
+    description: Stable identifier for this report within the workflow job.
+    default: default
+  comment-detail:
+    description: "PR visibility: counts, messages or context."
+    default: counts
+  github-token:
+    description: GitHub Actions token with pull-requests write permission for pr-comment.
+    required: false
   report-directory:
     description: Directory configured by buildDiagnostics.outputBaseDirectory.
     required: false
@@ -18,6 +36,10 @@ inputs:
     required: false
     default: "10"
 outputs:
+  run-id:
+    description: Selected plugin run ID.
+  state:
+    description: Whether the selected report is complete, incomplete, missing or invalid.
   outcome:
     description: Outcome recorded by the diagnostics artifact, when available.
   run-directory:

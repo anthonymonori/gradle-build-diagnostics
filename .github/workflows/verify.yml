@@ -45,6 +45,42 @@ jobs:
       - name: Test action
         run: npm test --prefix github-action
 
+  diagnostics-sample:
+    name: Diagnostics sample
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: diagnostics-sample-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      REPORT_DIR: .gradle/diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+      - id: sample
+        run: ./gradlew -p samples/project check "-PbuildDiagnostics.outputBaseDirectory=$REPORT_DIR"
+      - name: Summarize sample build
+        id: diagnostics
+        if: ${{ !cancelled() && steps.sample.outcome != 'skipped' }}
+        uses: ./github-action
+        with:
+          report-directory: samples/project/${{ env.REPORT_DIR }}
+          build-outcome: ${{ steps.sample.outcome }}
+          pr-comment: on-failure
+          comment-id: Kotlin JVM sample
+          github-token: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}
+      - name: Check sample report
+        if: steps.diagnostics.outputs.state != 'complete' || steps.diagnostics.outputs.outcome != 'success'
+        run: exit 1
+
   dependency-locks:
     name: Dependency locks
     runs-on: ubuntu-latest
