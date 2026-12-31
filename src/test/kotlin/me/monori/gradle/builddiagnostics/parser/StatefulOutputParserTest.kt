@@ -12,6 +12,17 @@ import kotlin.test.assertTrue
 
 class StatefulOutputParserTest {
     @Test
+    fun `recognizes standalone assertions but ignores zero failed tests`() {
+        val parser = StatefulOutputParser(Origin.STDERR_PARSER)
+        val events = parser.feed(
+            "12 tests completed, 0 failed\n" +
+                "java.lang.AssertionError: expected true\n" +
+                "org.opentest4j.AssertionFailedError: expected 42\n"
+        ) + parser.finish()
+        assertEquals(listOf(Category.TEST, Category.TEST), events.map { it.category })
+    }
+
+    @Test
     fun `captures colored Kotlin diagnostics with structured locations`() {
         val parser = StatefulOutputParser(Origin.STDERR_PARSER)
         parser.feed("\u001B[31me: file:///tmp/My%20Project/Fixture.kt:12:7 Unresolved reference\u001B[0m\n")

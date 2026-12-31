@@ -58,8 +58,9 @@ internal class StatefulOutputParser(
 
     private fun classify(line: String): Pair<Severity, Category>? {
         val trimmed = line.trimStart()
-        return testSummary(trimmed) ?: compilerError(trimmed) ?: compilerWarning(trimmed)
-        ?: additionalMatcher(line) ?: exceptionHeader(trimmed)
+        if (TEST_SUMMARY.matches(trimmed) || ASSERTION.matches(trimmed)) return Severity.ERROR to Category.TEST
+        return compilerError(trimmed) ?: compilerWarning(trimmed)
+            ?: additionalMatcher(line) ?: exceptionHeader(trimmed)
     }
 
     private fun compilerError(line: String): Pair<Severity, Category>? =
@@ -75,9 +76,6 @@ internal class StatefulOutputParser(
         if (customWarningMatchers.any { it.matches(line) }) return Severity.WARNING to Category.UNKNOWN
         return null
     }
-
-    private fun testSummary(line: String): Pair<Severity, Category>? =
-        line.matches(TEST_SUMMARY).takeIf { it }?.let { Severity.ERROR to Category.TEST }
 
     private fun exceptionHeader(line: String): Pair<Severity, Category>? =
         line.matches(EXCEPTION_HEADER).takeIf { it }
@@ -107,7 +105,7 @@ internal class StatefulOutputParser(
             message = message,
             context = context,
             attribution = Attribution.AMBIGUOUS,
-            location = compilerLocation(message).takeIf { category == Category.COMPILATION }
+            location = if (category == Category.COMPILATION) compilerLocation(message) else null
         )
     }
 
@@ -131,7 +129,10 @@ internal class StatefulOutputParser(
         }
 
         val TEST_SUMMARY =
-            Regex(".*\\b\\d+ tests? completed.*\\b\\d+ failed.*", RegexOption.IGNORE_CASE)
+            Regex(".*\\b\\d+ tests? completed.*\\b[1-9]\\d* failed\\b.*", RegexOption.IGNORE_CASE)
+        val ASSERTION = Regex(
+            """(?:Caused by: )?(?:\w+\.)*(?:AssertionError|AssertionFailedError|ComparisonFailure)(?::.*| at .*|$)"""
+        )
         val EXCEPTION_HEADER = Regex("(?:Caused by: )?.*(?:Exception|Error)(?::.*)?")
     }
 }

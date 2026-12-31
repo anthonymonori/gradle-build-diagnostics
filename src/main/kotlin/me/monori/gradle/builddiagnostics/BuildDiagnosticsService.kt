@@ -158,7 +158,7 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
                                 location = problem.location
                             ),
                         )
-                    } else if (node.causes.isEmpty()) writer.diagnostic(
+                    } else if (!node.isTaskWrapper(taskEvent.descriptor.taskPath)) writer.diagnostic(
                         DiagnosticDraft(
                             severity = Severity.ERROR,
                             category = Category.TASK_EXECUTION,
@@ -204,6 +204,15 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
         customWarningMatchers = parserMatchers.warnings,
     )
 
+
+    // Intermediate failures can explain which dependency or operation failed.
+    private fun Failure.isTaskWrapper(taskPath: String): Boolean {
+        if (causes.isEmpty()) return false
+        val prefix = "Execution failed for task '$taskPath'"
+        val text = message ?: return false
+        return text == "$prefix." ||
+            (text.startsWith("$prefix (registered in ") && text.endsWith(")."))
+    }
 
     private fun flatten(failure: Failure): Sequence<Failure> = sequence {
         yield(failure)

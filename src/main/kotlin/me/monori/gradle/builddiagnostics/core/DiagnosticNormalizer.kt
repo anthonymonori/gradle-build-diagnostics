@@ -49,10 +49,18 @@ internal class DiagnosticNormalizer(
                 redacted = redacted || cleaned.third
             }
         }
+        val location = draft.location?.let { source ->
+            val path = pathNormalizer(source.path)
+            // A masked path would point tools at the wrong file.
+            if (redactions.any { it.containsMatchIn(source.path.orEmpty()) || it.containsMatchIn(path.orEmpty()) }) {
+                redacted = true
+                source.copy(path = null)
+            } else source.copy(path = path)
+        }
         val normalized = draft.copy(
             message = message.first,
             context = context,
-            location = draft.location?.copy(path = pathNormalizer(draft.location.path))
+            location = location
         )
         return NormalizedDiagnostic(normalized, fingerprint(normalized), truncated, redacted)
     }

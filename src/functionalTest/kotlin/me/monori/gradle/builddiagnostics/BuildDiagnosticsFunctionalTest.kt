@@ -275,7 +275,7 @@ class BuildDiagnosticsFunctionalTest {
             """
             tasks.register("fails") {
                 doLast {
-                    throw GradleException("fixture failure message")
+                    throw GradleException("Could not resolve example:library", IllegalStateException("fixture failure message"))
                 }
             }
             """.trimIndent(),
@@ -290,7 +290,9 @@ class BuildDiagnosticsFunctionalTest {
         assertContains(jsonl, "\"taskPath\":\":fails\"")
         assertContains(jsonl, "fixture failure message")
         assertContains(jsonl, "\"origin\":\"failure_tree\"")
-        assertEquals(1, "\"origin\":\"failure_tree\"".toRegex().findAll(jsonl).count())
+        assertContains(jsonl, "\"message\":\"Could not resolve example:library\"")
+        assertContains(jsonl, "\"message\":\"fixture failure message\"")
+        assertEquals(2, jsonl.lineSequence().count { "\"origin\":\"failure_tree\"" in it })
         assertFalse(jsonl.contains("TaskExecutionException"))
         assertFalse(jsonl.contains("at org.gradle.api.internal.tasks"))
         assertTrue(fixture.resolve(".gradle/build-diagnostics/latest.json").isFile)
