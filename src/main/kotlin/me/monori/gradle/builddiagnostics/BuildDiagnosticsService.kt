@@ -146,18 +146,7 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
             result.failures.forEach { failure ->
                 flatten(failure).forEach { node ->
                     val problems = problemsAdapter.extract(node)
-                    if (problems.isEmpty()) writer.diagnostic(
-                        DiagnosticDraft(
-                            severity = Severity.ERROR,
-                            category = Category.TASK_EXECUTION,
-                            origin = Origin.FAILURE_TREE,
-                            message = node.message ?: "Task failure without a message",
-                            context = node.description?.lineSequence()?.take(24)?.toList()
-                                .orEmpty(),
-                            taskPath = taskEvent.descriptor.taskPath,
-                            attribution = Attribution.EXACT
-                        ),
-                    ) else problems.forEach { problem ->
+                    if (problems.isNotEmpty()) problems.forEach { problem ->
                         writer.diagnostic(
                             DiagnosticDraft(
                                 severity = problem.severity,
@@ -169,7 +158,17 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
                                 location = problem.location
                             ),
                         )
-                    }
+                    } else if (node.causes.isEmpty()) writer.diagnostic(
+                        DiagnosticDraft(
+                            severity = Severity.ERROR,
+                            category = Category.TASK_EXECUTION,
+                            origin = Origin.FAILURE_TREE,
+                            message = node.message ?: "Task failure without a message",
+                            context = usefulFailureContext(node.description),
+                            taskPath = taskEvent.descriptor.taskPath,
+                            attribution = Attribution.EXACT
+                        ),
+                    )
                 }
             }
         }
@@ -210,6 +209,14 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
         yield(failure)
         failure.causes.forEach { yieldAll(flatten(it)) }
     }
+
+    private fun usefulFailureContext(description: String?): List<String> = description
+        ?.lineSequence()
+        ?.takeWhile { line -> !line.trimStart().startsWith("at org.gradle.") }
+        ?.distinct()
+        ?.take(8)
+        ?.toList()
+        .orEmpty()
 
     private fun updateLatest(base: java.nio.file.Path, run: java.nio.file.Path) {
         runCatching {

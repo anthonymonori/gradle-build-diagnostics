@@ -5,6 +5,8 @@ import me.monori.gradle.builddiagnostics.core.Category
 import me.monori.gradle.builddiagnostics.core.DiagnosticDraft
 import me.monori.gradle.builddiagnostics.core.Origin
 import me.monori.gradle.builddiagnostics.core.Severity
+import me.monori.gradle.builddiagnostics.core.SourceLocation
+import java.net.URI
 
 internal class StatefulOutputParser(
     private val origin: Origin,
@@ -37,7 +39,7 @@ internal class StatefulOutputParser(
     }
 
     private fun accept(rawLine: String): List<DiagnosticDraft> {
-        val line = rawLine.removeSuffix("\r")
+        val line = rawLine.removeSuffix("\r").replace(ANSI, "")
         val classified = classify(line)
         val current = pending
         if (current != null && classified == null && isContext(line) && current.context.size < contextLinesBefore + contextLinesAfter) {
@@ -56,8 +58,8 @@ internal class StatefulOutputParser(
 
     private fun classify(line: String): Pair<Severity, Category>? {
         val trimmed = line.trimStart()
-        return compilerError(trimmed) ?: compilerWarning(trimmed) ?: additionalMatcher(line)
-        ?: testSummary(trimmed) ?: exceptionHeader(trimmed)
+        return testSummary(trimmed) ?: compilerError(trimmed) ?: compilerWarning(trimmed)
+        ?: additionalMatcher(line) ?: exceptionHeader(trimmed)
     }
 
     private fun compilerError(line: String): Pair<Severity, Category>? =
@@ -104,11 +106,30 @@ internal class StatefulOutputParser(
             origin = origin,
             message = message,
             context = context,
-            attribution = Attribution.AMBIGUOUS
+            attribution = Attribution.AMBIGUOUS,
+            location = compilerLocation(message).takeIf { category == Category.COMPILATION }
         )
     }
 
     private companion object {
+        // Strip terminal formatting before matching diagnostic prefixes.
+        val ANSI = Regex("\\u001B\\[[0-?]*[ -/]*[@-~]")
+        // Kotlin uses both path:line:column and path: (line, column) forms.
+        val COMPILER_LOCATION = Regex("^(?:[ew]:\\s*)?(.+?):(?:(\\d+)(?::(\\d+))?|\\s*\\((\\d+),\\s*(\\d+)\\))(?::|\\s|$)")
+
+        fun compilerLocation(message: String): SourceLocation? {
+            val match = COMPILER_LOCATION.find(message.trimStart()) ?: return null
+            val path = match.groupValues[1]
+            val line = (match.groupValues[2].ifEmpty { match.groupValues[4] }).toIntOrNull()
+                ?.takeIf { it > 0 } ?: return null
+            val column = (match.groupValues[3].ifEmpty { match.groupValues[5] }).toIntOrNull()
+                ?.takeIf { it > 0 }
+            val sourcePath = if (path.startsWith("file:")) {
+                runCatching { java.nio.file.Path.of(URI(path)).toString() }.getOrDefault(path)
+            } else path
+            return SourceLocation(sourcePath, line, column)
+        }
+
         val TEST_SUMMARY =
             Regex(".*\\b\\d+ tests? completed.*\\b\\d+ failed.*", RegexOption.IGNORE_CASE)
         val EXCEPTION_HEADER = Regex("(?:Caused by: )?.*(?:Exception|Error)(?::.*)?")
