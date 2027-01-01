@@ -13,6 +13,7 @@ import me.monori.gradle.builddiagnostics.core.Severity
 import me.monori.gradle.builddiagnostics.core.SourcePathNormalizer
 import me.monori.gradle.builddiagnostics.core.TaskPathFilter
 import me.monori.gradle.builddiagnostics.parser.StatefulOutputParser
+import org.gradle.api.BuildCancelledException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.logging.LoggingOutput
 import org.gradle.api.logging.StandardOutputListener
@@ -21,6 +22,7 @@ import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
+import org.gradle.api.tasks.TaskExecutionException
 import org.gradle.tooling.Failure
 import org.gradle.tooling.events.FinishEvent
 import org.gradle.tooling.events.OperationCompletionListener
@@ -71,7 +73,7 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
         /** Whether paths inside the consumer build root should be written as relative paths. */
         val normalizePaths: Property<Boolean>
 
-        /** Whether parser-captured warnings should be kept as well as errors. */
+        /** Whether parsed and structured warnings should be kept as well as errors. */
         val includeWarnings: Property<Boolean>
 
         /** Number of non-diagnostic lines to keep before a parsed match. */
@@ -168,44 +170,56 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
         )
         if (result !is TaskFailureResult) return
         runCatching {
-            result.failures.forEach { failure ->
+            val failures = result.failures
+            if (failures.isEmpty()) {
+                recordDiagnostic(
+                    DiagnosticDraft(
+                        severity = Severity.ERROR,
+                        category = Category.TASK_EXECUTION,
+                        origin = Origin.FAILURE_TREE,
+                        message = "Task failed without failure details",
+                        taskPath = taskEvent.descriptor.taskPath,
+                        attribution = Attribution.EXACT,
+                    ),
+                )
+            }
+            failures.forEach { failure ->
                 flatten(failure).forEach { node ->
-                    val problems = problemsAdapter.extract(node)
-                    if (problems.isNotEmpty()) problems.forEach { problem ->
-                        writer.diagnostic(
-                            DiagnosticDraft(
-                                severity = problem.severity,
-                                category = problem.category,
-                                origin = Origin.PROBLEMS_API,
-                                message = problem.message,
-                                taskPath = taskEvent.descriptor.taskPath,
-                                attribution = Attribution.EXACT,
-                                location = problem.location
-                            ),
-                        )
-                    } else if (!node.isTaskWrapper(taskEvent.descriptor.taskPath)) writer.diagnostic(
-                        DiagnosticDraft(
-                            severity = Severity.ERROR,
-                            category = Category.TASK_EXECUTION,
-                            origin = Origin.FAILURE_TREE,
-                            message = node.message ?: "Task failure without a message",
-                            context = usefulFailureContext(node.description),
-                            taskPath = taskEvent.descriptor.taskPath,
-                            attribution = Attribution.EXACT
-                        ),
-                    )
+                    problemsAdapter.diagnostics(node, taskEvent.descriptor.taskPath)
+                        .forEach(::recordDiagnostic)
                 }
             }
         }
     }
 
-    fun finish(success: Boolean) {
+    fun finish(failure: Throwable?) {
         acceptParsed(stderrParser.finish())
         acceptParsed(stdoutParser.finish())
-        writer.finish(success)
-        if (parameters.consoleSummary.get() && !success) {
+        if (failure != null) {
+            runCatching { recordConfigurationFailure(failure) }
+                .onFailure { writer.collectorWarning("configuration_failure_unavailable") }
+        }
+        writer.finish(failure == null)
+        if (parameters.consoleSummary.get() && failure != null) {
             println("Build diagnostics written to ${writer.runDirectory}")
         }
+    }
+
+    private fun recordConfigurationFailure(failure: Throwable) {
+        // Task failures already went through the task filters and structured failure collector.
+        val causes = generateSequence(failure) { it.cause }.take(32).toList()
+        if (causes.any { it is TaskExecutionException || it is BuildCancelledException }) return
+
+        val reason = causes.asReversed().firstNotNullOfOrNull { it.message?.takeIf(String::isNotBlank) }
+            ?: causes.last().javaClass.name
+        writer.diagnostic(
+            DiagnosticDraft(
+                severity = Severity.ERROR,
+                category = Category.CONFIGURATION,
+                origin = Origin.FAILURE_TREE,
+                message = reason,
+            ),
+        )
     }
 
     fun captureStandardError(output: CharSequence) {
@@ -217,8 +231,13 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
     }
 
     private fun acceptParsed(diagnostics: List<DiagnosticDraft>) {
-        diagnostics.filter { it.severity == Severity.ERROR || parameters.includeWarnings.get() }
-            .forEach(writer::diagnostic)
+        diagnostics.forEach(::recordDiagnostic)
+    }
+
+    private fun recordDiagnostic(diagnostic: DiagnosticDraft) {
+        if (diagnostic.severity == Severity.ERROR || parameters.includeWarnings.get()) {
+            writer.diagnostic(diagnostic)
+        }
     }
 
     private fun parser(origin: Origin) = StatefulOutputParser(
@@ -229,28 +248,10 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
         customWarningMatchers = parserMatchers.warnings,
     )
 
-
-    // Intermediate failures can explain which dependency or operation failed.
-    private fun Failure.isTaskWrapper(taskPath: String): Boolean {
-        if (causes.isEmpty()) return false
-        val prefix = "Execution failed for task '$taskPath'"
-        val text = message ?: return false
-        return text == "$prefix." ||
-            (text.startsWith("$prefix (registered in ") && text.endsWith(")."))
-    }
-
     private fun flatten(failure: Failure): Sequence<Failure> = sequence {
         yield(failure)
         failure.causes.forEach { yieldAll(flatten(it)) }
     }
-
-    private fun usefulFailureContext(description: String?): List<String> = description
-        ?.lineSequence()
-        ?.takeWhile { line -> !line.trimStart().startsWith("at org.gradle.") }
-        ?.distinct()
-        ?.take(8)
-        ?.toList()
-        .orEmpty()
 
     private fun updateLatest(base: java.nio.file.Path, run: java.nio.file.Path) {
         runCatching {
