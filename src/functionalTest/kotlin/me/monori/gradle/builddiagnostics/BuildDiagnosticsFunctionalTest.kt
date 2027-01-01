@@ -70,6 +70,33 @@ class BuildDiagnosticsFunctionalTest {
         }
     }
 
+    @Test
+    fun `captures both streams on the first task after configuration cache reuse`() {
+        val fixture = createSuccessfulOutputFixture()
+        fixture.resolve("gradle.properties").writeText("buildDiagnostics.includeWarnings=true")
+        fixture.resolve("build.gradle.kts").writeText(
+            """
+            tasks.register("succeeds") {
+                doLast {
+                    println("w: plain warning")
+                    System.err.println("e: compiler diagnostic")
+                }
+            }
+            """.trimIndent(),
+        )
+        runSuccessfulBuild(fixture, "succeeds")
+        val second = runSuccessfulBuild(fixture, "succeeds")
+        assertContains(second.output, "Reusing configuration cache.")
+        val reports = reportsFor(fixture)
+        assertEquals(2, reports.size)
+        reports.forEach { report ->
+            val lines = report.readLines()
+            assertEquals(1, lines.count { "plain warning" in it })
+            assertEquals(1, lines.count { "compiler diagnostic" in it })
+            assertContains(lines.last(), "\"outcome\":\"success\"")
+        }
+    }
+
     @Test fun `can disable collection through gradle properties`() {
         val fixture = createFailingTaskFixture()
         fixture.resolve("gradle.properties").writeText("buildDiagnostics.enabled=false")

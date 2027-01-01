@@ -14,6 +14,9 @@ import me.monori.gradle.builddiagnostics.core.SourcePathNormalizer
 import me.monori.gradle.builddiagnostics.core.TaskPathFilter
 import me.monori.gradle.builddiagnostics.parser.StatefulOutputParser
 import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.logging.LoggingOutput
+import org.gradle.api.logging.StandardOutputListener
+import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.services.BuildService
@@ -27,9 +30,30 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import javax.inject.Inject
 
 internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsService.Parameters>,
-    OperationCompletionListener {
+    OperationCompletionListener, AutoCloseable {
+    @get:Inject
+    abstract val objects: ObjectFactory
+
+    private val stdoutListener = StandardOutputListener(::captureStandardOutput)
+    private val stderrListener = StandardOutputListener(::captureStandardError)
+    private val loggingOutput = runCatching {
+        objects.newInstance(LoggingBridge::class.java).loggingOutput
+    }.getOrNull()
+
+    private val listening = runCatching {
+        val output = loggingOutput ?: return@runCatching false
+        output.addStandardOutputListener(stdoutListener)
+        output.addStandardErrorListener(stderrListener)
+        true
+    }.getOrDefault(false)
+
+    override fun close() {
+        runCatching { loggingOutput?.removeStandardOutputListener(stdoutListener) }
+        runCatching { loggingOutput?.removeStandardErrorListener(stderrListener) }
+    }
 
     /**
      * Configuration passed from the settings plugin to this build-wide collector.
@@ -105,6 +129,7 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
                 maxBytes = parameters.maxBytesPerBuild.get()
             ).also {
                 it.start()
+                if (!listening) it.collectorWarning("output_listener_unavailable")
                 if (compiled.any { it.second.isFailure }) it.collectorWarning("invalid_redaction_pattern")
                 if (mode == null) it.collectorWarning("invalid_redaction_mode")
                 if (parserMatchers.invalid) it.collectorWarning("invalid_parser_matcher")
@@ -271,3 +296,6 @@ private data class ParserMatchers(
         }
     }
 }
+
+// Resolve logging for this invocation, including when Gradle skips settings evaluation.
+internal open class LoggingBridge @Inject constructor(val loggingOutput: LoggingOutput)
