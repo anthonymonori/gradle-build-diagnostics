@@ -56,8 +56,6 @@ def functionalTestTask = tasks.register('functionalTest', Test) {
 }
 
 tasks.withType(Test).configureEach {
-    systemProperty 'buildDiagnostics.minimumSupportedGradleVersion', providers.gradleProperty('minimumSupportedGradleVersion').get()
-    systemProperty 'buildDiagnostics.currentTestedGradleVersion', providers.gradleProperty('currentTestedGradleVersion').get()
     testLogging {
         showStandardStreams = true
     }

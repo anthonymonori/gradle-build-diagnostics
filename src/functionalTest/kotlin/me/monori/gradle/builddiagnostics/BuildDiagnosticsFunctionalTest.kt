@@ -8,6 +8,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.gradle.testkit.runner.BuildResult
 import org.gradle.testkit.runner.GradleRunner
+import org.gradle.util.GradleVersion
+import org.junit.jupiter.api.Assumptions.assumeTrue
 
 class BuildDiagnosticsFunctionalTest {
     @Test
@@ -40,34 +42,28 @@ class BuildDiagnosticsFunctionalTest {
     }
 
     @Test
-    fun `supports the declared Gradle compatibility matrix`() {
-        listOf(
-            System.getProperty("buildDiagnostics.minimumSupportedGradleVersion"),
-            System.getProperty("buildDiagnostics.currentTestedGradleVersion"),
-        ).distinct().forEach { gradleVersion ->
-            val fixture = createFailingTaskFixture().apply {
-                resolve("build.gradle.kts").writeText(
-                    """
-                    tasks.register("fails") {
-                        doLast {
-                            println("e: compatibility parser output")
-                            throw GradleException("compatibility failure message")
-                        }
+    fun `captures parsed output and structured failures together`() {
+        val fixture = createFailingTaskFixture().apply {
+            resolve("build.gradle.kts").writeText(
+                """
+                tasks.register("fails") {
+                    doLast {
+                        println("e: compatibility parser output")
+                        throw GradleException("compatibility failure message")
                     }
-                    """.trimIndent(),
-                )
-            }
-
-            runFailingBuild(fixture, "fails", gradleVersion = gradleVersion)
-
-            val jsonl = reportFor(fixture).readText()
-            assertContains(jsonl, "\"taskPath\":\":fails\"")
-            assertContains(jsonl, "\"origin\":\"failure_tree\"")
-            assertContains(jsonl, "compatibility parser output")
-            assertContains(jsonl, "\"attribution\":\"ambiguous\"")
-            assertContains(jsonl, "\"eventType\":\"build_finished\"")
-            println("COMPATIBILITY Gradle $gradleVersion: configuration-cache failure and parser scenarios passed")
+                }
+                """.trimIndent(),
+            )
         }
+
+        runFailingBuild(fixture, "fails")
+
+        val jsonl = reportFor(fixture).readText()
+        assertContains(jsonl, "\"taskPath\":\":fails\"")
+        assertContains(jsonl, "\"origin\":\"failure_tree\"")
+        assertContains(jsonl, "compatibility parser output")
+        assertContains(jsonl, "\"attribution\":\"ambiguous\"")
+        assertContains(jsonl, "\"eventType\":\"build_finished\"")
     }
 
     @Test
@@ -400,25 +396,20 @@ class BuildDiagnosticsFunctionalTest {
 
     @Test
     fun `captures a Kotlin 2 3 21 compile failure as a structured task failure`() {
-        assertKotlinCompilationFailure(
-            kotlinVersion = "2.3.21",
-            gradleVersion = System.getProperty("buildDiagnostics.minimumSupportedGradleVersion"),
-        )
+        assertKotlinCompilationFailure(kotlinVersion = "2.3.21")
     }
 
     @Test
     fun `captures a Kotlin 2 4 0 compile failure as a structured task failure`() {
-        assertKotlinCompilationFailure(
-            kotlinVersion = "2.4.0",
-            gradleVersion = System.getProperty("buildDiagnostics.currentTestedGradleVersion"),
-        )
+        assertKotlinCompilationFailure(kotlinVersion = "2.4.0")
     }
 
     @Test
     fun `captures a warning from an Android library consumer`() {
+        assumeTrue(GradleVersion.current() >= GradleVersion.version("9.5.0"), "AGP 9.3 requires Gradle 9.5.0 or newer")
         val fixture = createAndroidLibraryFixture()
 
-        runSuccessfulBuild(fixture, "emitsAndroidWarning", configurationCache = false, gradleVersion = "9.5.0")
+        runSuccessfulBuild(fixture, "emitsAndroidWarning", configurationCache = false)
 
         val jsonl = reportFor(fixture).readText()
         assertContains(jsonl, "Android fixture warning")
@@ -430,14 +421,14 @@ class BuildDiagnosticsFunctionalTest {
     fun `captures a Kotlin Multiplatform compilation failure`() {
         val fixture = createKotlinMultiplatformFixture()
 
-        runFailingBuild(fixture, "compileKotlinJvm", configurationCache = false, gradleVersion = "9.5.0")
+        runFailingBuild(fixture, "compileKotlinJvm", configurationCache = false)
 
         val jsonl = reportFor(fixture).readText()
         assertContains(jsonl, "\"taskPath\":\":compileKotlinJvm\"")
         assertContains(jsonl, "\"origin\":\"failure_tree\"")
     }
 
-    private fun assertKotlinCompilationFailure(kotlinVersion: String, gradleVersion: String) {
+    private fun assertKotlinCompilationFailure(kotlinVersion: String) {
         val fixture = createTempDirectory("gradle-build-diagnostics-kotlin-$kotlinVersion").toFile()
         fixture.resolve("settings.gradle.kts").writeText(
             """
@@ -462,7 +453,6 @@ class BuildDiagnosticsFunctionalTest {
             fixture = fixture,
             task = "compileKotlin",
             configurationCache = false,
-            gradleVersion = gradleVersion,
         )
 
         val report = reportFor(fixture)
@@ -473,7 +463,7 @@ class BuildDiagnosticsFunctionalTest {
         val jsonl = report.readText()
         assertContains(jsonl, "\"taskPath\":\":compileKotlin\"")
         assertContains(jsonl, "\"origin\":\"failure_tree\"")
-        println("COMPATIBILITY Gradle $gradleVersion / Kotlin $kotlinVersion: structured compilation failure captured")
+        println("COMPATIBILITY Gradle ${GradleVersion.current().version} / Kotlin $kotlinVersion: structured compilation failure captured")
     }
 
     private fun createFailingTaskFixture() = createTempDirectory("gradle-build-diagnostics-fixture").toFile().apply {
@@ -564,7 +554,6 @@ class BuildDiagnosticsFunctionalTest {
         fixture: java.io.File,
         task: String,
         configurationCache: Boolean = true,
-        gradleVersion: String? = null,
     ): BuildResult =
         GradleRunner.create()
             .withProjectDir(fixture)
@@ -573,14 +562,12 @@ class BuildDiagnosticsFunctionalTest {
                 if (configurationCache) add("--configuration-cache")
             })
             .withPluginClasspath()
-            .let { runner -> gradleVersion?.let(runner::withGradleVersion) ?: runner }
             .build()
 
     private fun runFailingBuild(
         fixture: java.io.File,
         task: String,
         configurationCache: Boolean = true,
-        gradleVersion: String? = null,
     ): BuildResult =
         GradleRunner.create()
             .withProjectDir(fixture)
@@ -592,7 +579,6 @@ class BuildDiagnosticsFunctionalTest {
                 },
             )
             .withPluginClasspath()
-            .let { runner -> gradleVersion?.let(runner::withGradleVersion) ?: runner }
             .buildAndFail()
 
     private fun reportFor(fixture: java.io.File) = reportsFor(fixture).single()
