@@ -1,5 +1,6 @@
 package me.monori.gradle.builddiagnostics
 
+import org.gradle.api.flow.BuildWorkResult
 import org.gradle.api.flow.FlowAction
 import org.gradle.api.flow.FlowParameters
 import org.gradle.api.provider.Property
@@ -13,10 +14,10 @@ internal abstract class FinalizeDiagnosticsAction : FlowAction<FinalizeDiagnosti
         val service: Property<BuildDiagnosticsService>
 
         @get:Input
-        val success: Property<Boolean>
+        val result: Property<BuildWorkResult>
     }
 
     override fun execute(parameters: Parameters) {
-        parameters.service.get().finish(parameters.success.get())
+        parameters.service.get().finish(parameters.result.get().failure.orElse(null))
     }
 }

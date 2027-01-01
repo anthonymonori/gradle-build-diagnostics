@@ -70,6 +70,33 @@ class BuildDiagnosticsFunctionalTest {
         }
     }
 
+    @Test
+    fun `captures both streams on the first task after configuration cache reuse`() {
+        val fixture = createSuccessfulOutputFixture()
+        fixture.resolve("gradle.properties").writeText("buildDiagnostics.includeWarnings=true")
+        fixture.resolve("build.gradle.kts").writeText(
+            """
+            tasks.register("succeeds") {
+                doLast {
+                    println("w: plain warning")
+                    System.err.println("e: compiler diagnostic")
+                }
+            }
+            """.trimIndent(),
+        )
+        runSuccessfulBuild(fixture, "succeeds")
+        val second = runSuccessfulBuild(fixture, "succeeds")
+        assertContains(second.output, "Reusing configuration cache.")
+        val reports = reportsFor(fixture)
+        assertEquals(2, reports.size)
+        reports.forEach { report ->
+            val lines = report.readLines()
+            assertEquals(1, lines.count { "plain warning" in it })
+            assertEquals(1, lines.count { "compiler diagnostic" in it })
+            assertContains(lines.last(), "\"outcome\":\"success\"")
+        }
+    }
+
     @Test fun `can disable collection through gradle properties`() {
         val fixture = createFailingTaskFixture()
         fixture.resolve("gradle.properties").writeText("buildDiagnostics.enabled=false")
@@ -148,6 +175,7 @@ class BuildDiagnosticsFunctionalTest {
 
         val jsonl = reportFor(fixture).readText()
         assertFalse(jsonl.contains("\"taskPath\":\":fails\""))
+        assertFalse(jsonl.contains("fixture failure message"))
         assertContains(jsonl, "\"eventType\":\"build_finished\"")
     }
 
@@ -178,6 +206,7 @@ class BuildDiagnosticsFunctionalTest {
         val jsonl = reportFor(fixture).readText()
         assertContains(jsonl, "\"taskPath\":\":one:fails\"")
         assertContains(jsonl, "\"taskPath\":\":two:fails\"")
+        assertFalse(jsonl.contains("\"category\":\"configuration\""))
         assertContains(jsonl, "parallel parser output")
         assertContains(jsonl, "\"attribution\":\"ambiguous\"")
     }
@@ -313,7 +342,7 @@ class BuildDiagnosticsFunctionalTest {
     }
 
     @Test
-    fun `writes a terminal failure record for a configuration failure after plugin registration`() {
+    fun `captures the configuration failure reason before the terminal record`() {
         val fixture = createTempDirectory("gradle-build-diagnostics-config-failure").toFile()
         fixture.resolve("settings.gradle.kts").writeText(
             """
@@ -327,8 +356,36 @@ class BuildDiagnosticsFunctionalTest {
         runFailingBuild(fixture, "help")
 
         val report = reportFor(fixture)
-        assertContains(report.readText(), "\"eventType\":\"build_finished\"")
-        assertContains(report.readText(), "\"outcome\":\"failure\"")
+        val events = report.readLines()
+        val diagnostic = events.single { "\"category\":\"configuration\"" in it }
+        assertContains(diagnostic, "\"origin\":\"failure_tree\"")
+        assertContains(diagnostic, "\"message\":\"fixture configuration failure\"")
+        assertFalse(diagnostic.contains("taskPath"))
+        assertEquals(1, events.count { "\"eventType\":\"build_finished\"" in it })
+        assertContains(events.last(), "\"eventType\":\"build_finished\"")
+        assertContains(events.last(), "\"outcome\":\"failure\"")
+        assertContains(report.parentFile.resolve("build-context.txt").readText(), "fixture configuration failure")
+    }
+
+    @Test
+    fun `redacts and bounds the nested cause of a Groovy configuration failure`() {
+        val fixture = createTempDirectory("gradle-build-diagnostics-groovy-config").toFile()
+        fixture.resolve("settings.gradle").writeText("plugins { id 'me.monori.gradle-build-diagnostics' }")
+        fixture.resolve("build.gradle").writeText(
+            "throw new GradleException('synthetic setup failure password=FAKE_SECRET ' + 'x' * 5000)",
+        )
+
+        runFailingBuild(fixture, "help")
+
+        val report = reportFor(fixture)
+        val diagnostic = report.readLines().single { "\"category\":\"configuration\"" in it }
+        assertContains(diagnostic, "\"redacted\":true")
+        assertContains(diagnostic, "\"truncated\":true")
+        for (artifact in listOf(report, report.parentFile.resolve("build-context.txt"))) {
+            val contents = artifact.readText()
+            assertContains(contents, "synthetic setup failure")
+            assertFalse(contents.contains("FAKE_SECRET"))
+        }
     }
 
     @Test fun `early settings failure before plugin registration writes no diagnostic package`() {

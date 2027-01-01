@@ -35,12 +35,21 @@ abstract class GradleBuildDiagnosticsSettingsPlugin @Inject constructor(
         )
         val collector = service.get()
         buildEvents.onTaskCompletion(service)
+        settings.gradle.beforeProject { project ->
+            project.tasks.configureEach { task ->
+                task.usesService(service)
+                // On cache hits the settings plugin does not run. Realize the listener
+                // before the first task emits output, without adding a task action.
+                task.onlyIf {
+                    kotlin.runCatching { service.get().start() }
+                    true
+                }
+            }
+        }
         settings.gradle.settingsEvaluated { collector.start() }
-        loggingOutput.addStandardErrorListener(collector::captureStandardError)
-        loggingOutput.addStandardOutputListener(collector::captureStandardOutput)
         flowScope.always(FinalizeDiagnosticsAction::class.java, Action { action ->
             action.parameters.service.set(service)
-            action.parameters.success.set(flowProviders.buildWorkResult.map { !it.failure.isPresent })
+            action.parameters.result.set(flowProviders.buildWorkResult)
         })
     }
 
