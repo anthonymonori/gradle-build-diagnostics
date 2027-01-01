@@ -74,7 +74,7 @@ internal class RunArtifactWriter(
     @Synchronized
     fun taskFinished(taskPath: String, outcome: String): Boolean = safelyBoolean {
         started && !finished && append(
-            "task_finished", "\"taskPath\":${json(taskPath)},\"outcome\":${json(outcome)}"
+            "task_finished", "\"taskPath\":${json(normalizer.cleanTaskPath(taskPath))},\"outcome\":${json(outcome)}"
         )
     }
 

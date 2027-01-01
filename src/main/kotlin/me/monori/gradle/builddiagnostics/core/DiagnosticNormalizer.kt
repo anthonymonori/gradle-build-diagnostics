@@ -27,22 +27,29 @@ internal class DiagnosticNormalizer(
     additionalRedactions: List<Regex> = emptyList(),
     private val pathNormalizer: (String?) -> String? = { it },
 ) {
-    private val redactions = when (redactionMode) {
-        RedactionMode.CONSERVATIVE -> ConservativeRedactions.patterns + additionalRedactions
+    private val redactions: List<Redaction> = when (redactionMode) {
+        RedactionMode.CONSERVATIVE -> ConservativeRedactions.rules + additionalRedactions.map { Redaction(it) }
         RedactionMode.DISABLED -> emptyList()
     }
 
     fun normalize(draft: DiagnosticDraft): NormalizedDiagnostic {
-        val message = clean(draft.message, limits.maxMessageBytes)
+        val inputMessage = stripControls(draft.message)
+        val message = clean(inputMessage, limits.maxMessageBytes)
+        val taskPath = draft.taskPath?.let(::cleanTaskPath)
         var truncated = message.second
-        var redacted = message.third
+        var redacted = message.third || taskPath != draft.taskPath
         var remaining = limits.maxContextBytes
         val context = buildList {
+            // A key can span several context entries, including an incomplete final block.
+            var insideKey = redactions.isNotEmpty() && ConservativeRedactions.endsInsideKey(inputMessage)
             for (line in draft.context) {
                 if (remaining <= 0) {
                     truncated = true; break
                 }
-                val cleaned = clean(line, remaining)
+                val text = stripControls(line)
+                val input = if (insideKey) "-----BEGIN PRIVATE KEY-----$text" else text
+                insideKey = redactions.isNotEmpty() && ConservativeRedactions.endsInsideKey(input)
+                val cleaned = clean(input, remaining)
                 add(cleaned.first)
                 remaining -= cleaned.first.toByteArray(StandardCharsets.UTF_8).size
                 truncated = truncated || cleaned.second
@@ -52,40 +59,43 @@ internal class DiagnosticNormalizer(
         val location = draft.location?.let { source ->
             val path = pathNormalizer(source.path)
             // A masked path would point tools at the wrong file.
-            if (redactions.any { it.containsMatchIn(source.path.orEmpty()) || it.containsMatchIn(path.orEmpty()) }) {
+            if (redactions.any { it.pattern.containsMatchIn(source.path.orEmpty()) || it.pattern.containsMatchIn(path.orEmpty()) }) {
                 redacted = true
                 source.copy(path = null)
             } else source.copy(path = path)
         }
         val normalized = draft.copy(
             message = message.first,
+            taskPath = taskPath,
             context = context,
             location = location
         )
         return NormalizedDiagnostic(normalized, fingerprint(normalized), truncated, redacted)
     }
 
-    private fun clean(value: String, byteLimit: Int): Triple<String, Boolean, Boolean> {
-        var text = value.replace(ANSI, "").replace("\r\n", "\n").replace('\r', '\n')
-        text = text.filter { it == '\n' || it == '\t' || it.code >= 0x20 }
-        var redacted = false
-        redactions.forEach { regex ->
-            text = regex.replace(text) { match ->
-                redacted = true
-                when {
-                    match.value.contains("PRIVATE KEY") -> "[REDACTED_PRIVATE_KEY]"
-                    match.value.startsWith(
-                        "http", ignoreCase = true
-                    ) -> match.groupValues[1] + "[REDACTED_CREDENTIALS]@"
+    // Task identities retain their exact spelling. The JSON writer escapes control characters.
+    fun cleanTaskPath(path: String): String = redact(path)
 
-                    else -> match.value.substringBefore(
-                        ":", match.value.substringBefore("=", "")
-                    ) + ": [REDACTED]"
-                }
-            }
-        }
+    private fun stripControls(value: String): String = value.replace(ANSI, "")
+        .replace("\r\n", "\n").replace('\r', '\n')
+        .filter { it == '\n' || it == '\t' || it.code >= 0x20 }
+
+    private fun clean(value: String, byteLimit: Int): Triple<String, Boolean, Boolean> {
+        var redacted = false
+        val text = redact(value) { redacted = true }
         val bounded = truncateUtf8(text, byteLimit)
         return Triple(bounded.first, bounded.second, redacted)
+    }
+
+    private fun redact(value: String, onMatch: () -> Unit = {}): String {
+        var text = value
+        redactions.forEach { rule ->
+            text = rule.pattern.replace(text) { match ->
+                onMatch()
+                rule.replacement(match)
+            }
+        }
+        return text
     }
 
     private fun fingerprint(draft: DiagnosticDraft): String {
@@ -125,21 +135,37 @@ internal class DiagnosticNormalizer(
     }
 }
 
-/** Built-in patterns for commonly found sensitive data in build output. */
+// Custom patterns always replace the entire match, regardless of their capture groups.
+private class Redaction(
+    val pattern: Regex,
+    val replacement: (MatchResult) -> String = { "[REDACTED]" },
+)
+
 private object ConservativeRedactions {
-    // Credentials embedded in HTTP(S) repository URLs.
-    private val urlCredentials = Regex("(?i)(https?://)[^\\s/@:]+:[^\\s/@]+@")
+    private val keyStart = Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----")
+    private val keyEnd = Regex("-----END [A-Z ]*PRIVATE KEY-----")
 
-    // Bearer tokens passed through HTTP authorization headers.
-    private val bearerTokens = Regex("(?i)(authorization\\s*[:=]\\s*bearer\\s+)[^\\s,;]+")
+    fun endsInsideKey(text: String): Boolean {
+        val start = keyStart.findAll(text).lastOrNull() ?: return false
+        return keyEnd.find(text, start.range.last + 1) == null
+    }
 
-    // Common key/value spellings used in command output and configuration errors.
-    private val namedSecrets =
-        Regex("(?i)((?:api[-_]?key|token|password|secret)\\s*[:=]\\s*)[^\\s,;]+")
+    private val privateKeys = Redaction(
+        Regex("${keyStart.pattern}[\\s\\S]*?(?:${keyEnd.pattern}|\\z)")
+    ) { "[REDACTED_PRIVATE_KEY]" }
 
-    // Multi-line PEM private keys.
-    private val privateKeys =
-        Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----")
+    private val urlCredentials = Redaction(Regex("""(?i)(https?://)[^\s/@:]+:[^\s/@]+@""")) {
+        it.groupValues[1] + "[REDACTED_CREDENTIALS]@"
+    }
 
-    val patterns = listOf(urlCredentials, bearerTokens, namedSecrets, privateKeys)
+    private val bearerTokens = Redaction(Regex("""(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+""")) {
+        it.groupValues[1] + "[REDACTED]"
+    }
+
+    // Preserve only the known key and separator. Values can contain colons, spaces or commas.
+    private val namedSecrets = Redaction(
+        Regex("""(?i)((?:api[-_]?key|token|password|secret)["']?\s*[:=]\s*)(?:"[^"]*(?:"|\z)|'[^']*(?:'|\z)|[^\s,;]+)""")
+    ) { it.groupValues[1] + "[REDACTED]" }
+
+    val rules = listOf(privateKeys, urlCredentials, bearerTokens, namedSecrets)
 }

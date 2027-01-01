@@ -15,6 +15,50 @@ import java.nio.file.StandardOpenOption
 
 class RunArtifactWriterTest {
     @Test
+    fun `both artifacts keep diagnostics without exposing custom matches or credential fragments`() {
+        val directory = createTempDirectory("redaction")
+        val writer = RunArtifactWriter(
+            directory, "test",
+            normalizer = DiagnosticNormalizer(additionalRedactions = listOf(Regex("https://demo[.]invalid"))),
+        )
+        writer.start()
+        val task = ":test:password=FAKE_TASK"
+        writer.taskFinished(task, "failure")
+        assertTrue(writer.diagnostic(DiagnosticDraft(
+            severity = Severity.ERROR,
+            origin = Origin.STDERR_PARSER,
+            taskPath = task,
+            message = "e: password=FAKE_MARKER:123 https://demo.invalid",
+            context = listOf(
+                "secret='FAKE QUOTED:VALUE' Authorization: Bearer FAKE_AUTH",
+                "-----BEGIN PRIVATE KEY-----", "FAKE_KEY", "-----END PRIVATE KEY-----",
+                "useful context",
+            ),
+        )))
+        writer.finish(false)
+
+        for (file in listOf("diagnostics.jsonl", "build-context.txt")) {
+            val text = directory.resolve(file).toFile().readText()
+            assertContains(text, "e: password=[REDACTED] [REDACTED]")
+            assertContains(text, "useful context")
+            assertFalse(text.contains("FAKE"))
+            assertFalse(text.contains("demo.invalid"))
+        }
+    }
+
+    @Test
+    fun `an incomplete key remains masked across message and context`() {
+        val result = DiagnosticNormalizer().normalize(DiagnosticDraft(
+            severity = Severity.ERROR,
+            origin = Origin.STDERR_PARSER,
+            message = "e: -----BEGIN RSA PRIVATE KEY-----",
+            context = listOf("FAKE_KEY", "FAKE_MORE"),
+        ))
+        assertTrue(result.redacted)
+        assertFalse(result.draft.context.any { "FAKE" in it })
+    }
+
+    @Test
     fun `sensitive locations keep coordinates without exposing the path`() {
         val normalizer = DiagnosticNormalizer(
             additionalRedactions = listOf(Regex("^private/")),
