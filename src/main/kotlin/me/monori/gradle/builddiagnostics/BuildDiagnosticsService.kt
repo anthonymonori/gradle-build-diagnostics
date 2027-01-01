@@ -13,11 +13,13 @@ import me.monori.gradle.builddiagnostics.core.Severity
 import me.monori.gradle.builddiagnostics.core.SourcePathNormalizer
 import me.monori.gradle.builddiagnostics.core.TaskPathFilter
 import me.monori.gradle.builddiagnostics.parser.StatefulOutputParser
+import org.gradle.api.BuildCancelledException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.services.BuildService
 import org.gradle.api.services.BuildServiceParameters
+import org.gradle.api.tasks.TaskExecutionException
 import org.gradle.tooling.Failure
 import org.gradle.tooling.events.FinishEvent
 import org.gradle.tooling.events.OperationCompletionListener
@@ -174,13 +176,34 @@ internal abstract class BuildDiagnosticsService : BuildService<BuildDiagnosticsS
         }
     }
 
-    fun finish(success: Boolean) {
+    fun finish(failure: Throwable?) {
         acceptParsed(stderrParser.finish())
         acceptParsed(stdoutParser.finish())
-        writer.finish(success)
-        if (parameters.consoleSummary.get() && !success) {
+        if (failure != null) {
+            runCatching { recordConfigurationFailure(failure) }
+                .onFailure { writer.collectorWarning("configuration_failure_unavailable") }
+        }
+        writer.finish(failure == null)
+        if (parameters.consoleSummary.get() && failure != null) {
             println("Build diagnostics written to ${writer.runDirectory}")
         }
+    }
+
+    private fun recordConfigurationFailure(failure: Throwable) {
+        // Task failures already went through the task filters and structured failure collector.
+        val causes = generateSequence(failure) { it.cause }.take(32).toList()
+        if (causes.any { it is TaskExecutionException || it is BuildCancelledException }) return
+
+        val reason = causes.asReversed().firstNotNullOfOrNull { it.message?.takeIf(String::isNotBlank) }
+            ?: causes.last().javaClass.name
+        writer.diagnostic(
+            DiagnosticDraft(
+                severity = Severity.ERROR,
+                category = Category.CONFIGURATION,
+                origin = Origin.FAILURE_TREE,
+                message = reason,
+            ),
+        )
     }
 
     fun captureStandardError(output: CharSequence) {

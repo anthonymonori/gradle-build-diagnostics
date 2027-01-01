@@ -40,7 +40,7 @@ abstract class GradleBuildDiagnosticsSettingsPlugin @Inject constructor(
         loggingOutput.addStandardOutputListener(collector::captureStandardOutput)
         flowScope.always(FinalizeDiagnosticsAction::class.java, Action { action ->
             action.parameters.service.set(service)
-            action.parameters.success.set(flowProviders.buildWorkResult.map { !it.failure.isPresent })
+            action.parameters.result.set(flowProviders.buildWorkResult)
         })
     }
 
