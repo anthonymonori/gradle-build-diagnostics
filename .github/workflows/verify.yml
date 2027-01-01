@@ -6,13 +6,40 @@ on:
     branches: [ main ]
 
 jobs:
+  gradle-versions:
+    name: Read Gradle versions
+    runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.matrix.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: matrix
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          properties = Path("gradle.properties").read_text()
+          versions = []
+          for key in ("minimumSupportedGradleVersion", "currentTestedGradleVersion"):
+              matches = re.findall(rf"(?m)^[ \t]*{key}[ \t]*=[ \t]*(.*)$", properties)
+              if len(matches) != 1 or not re.fullmatch(r"\d+\.\d+(?:\.\d+)?", matches[0].strip()):
+                  raise SystemExit(f"Expected one valid {key} in gradle.properties")
+              versions.append(matches[0].strip())
+          versions = list(dict.fromkeys(versions))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"versions={json.dumps(versions)}", file=output)
+
   plugin-check:
     name: Gradle ${{ matrix.gradle }}
+    needs: gradle-versions
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        gradle: [ "8.12.1", "9.7.1" ]
+        gradle: ${{ fromJSON(needs.gradle-versions.outputs.versions) }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
